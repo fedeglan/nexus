@@ -1,524 +1,483 @@
+"""
+Polymarket Arbitrage Bot — Management Dashboard
+Real-time monitoring and control GUI built with Dash.
+"""
+import sys
+import os
+sys.path.insert(0, os.path.dirname(__file__))
+
+import logging
 import dash
-from dash import dcc, html, callback_context
-from dash.dependencies import Input, Output
-import plotly.graph_objects as go
-from dash import dash_table
 import dash_bootstrap_components as dbc
-import pandas as pd
+from dash import dcc, html, Input, Output, State, callback_context
+import plotly.graph_objects as go
 
-# Initialize the Dash app with Bootstrap
-app = dash.Dash(__name__, external_stylesheets=[dbc.themes.BOOTSTRAP])
+import config
+from bot.engine import start_bot, stop_bot, is_running
+from bot.state import bot_state
 
-# Estilo para las celdas de las tablas
-style_cell={
-    'textAlign': 'left',
-    'border': 'thin lightgrey solid'  # Añadir bordes a las celdas
-}
-style_header={
-    'backgroundColor': 'lightgrey',
-    'fontWeight': 'bold',
-    'border': 'thin lightgrey solid',
-    'color': 'black'
-}
-style_data={  # Estilos para las celdas que no están en modo de edición
-    'backgroundColor': 'white',
-    'color': 'black'
-}
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
+)
+logger = logging.getLogger(__name__)
 
-# Estilo para la tabla completa
-style_table = {
-    'overflowX': 'auto',  # Permite el desplazamiento horizontal si la tabla es muy ancha
-    'border': 'thin lightgrey solid' # Borde alrededor de la tabla
-}
+# ─────────────────────────────────────────────
+# App init
+# ─────────────────────────────────────────────
+app = dash.Dash(
+    __name__,
+    external_stylesheets=[dbc.themes.DARKLY],
+    title="Polymarket Arb Bot",
+    suppress_callback_exceptions=True,
+)
+server = app.server  # expose for gunicorn
 
-# Datos para la tabla
-data_table = pd.DataFrame({
-    "Amount": [">$1000", ">$1000", ">$1000", ">$1000", "<$1000", "<$1000", "<$1000", "<$1000"],
-    "Location": ["Usual", "Usual", "Unusual", "Unusual", "Usual", "Usual", "Unusual", "Unusual"],
-    "Time": ["Day", "Night", "Day", "Night", "Day", "Night", "Day", "Night"],
-    #"Count": [70,50,30,10,80,60,40,20]
-    "Count": [300,70,7,3,350,150,40,5]
-})
 
-# Declare server for Heroku deployment. Needed for Procfile.
-server = app.server
-
-# Define the app layout
-app.layout = dbc.Container(fluid=True, children=[
-    html.H1('Interactive Bayesian Network', className='text-center my-4'),
-
-    # Observations Table
-    html.P("Imagine you're a detective analyzing transactions to find patterns that might suggest fraudulent activity. The table below is like a collection of clues, each row representing a unique combination of factors observed during different financial transactions in a dataset designed for training researchers like you.",
-           style={'textAlign': 'justify'}),
-    dbc.Row(
-            dbc.Col(
-                dash_table.DataTable(
-                    id='observation-table',
-                    columns=[{"name": i, "id": i} for i in data_table.columns],
-                    data=data_table.to_dict('records'),
-                    style_table={'overflowX': 'auto'},
-                    style_cell={
-                        'textAlign': 'left',
-                        'padding': '10px',  # Espaciado dentro de las celdas
-                        'border': 'thin lightgrey solid'  # Añadir bordes a las celdas
-                    },
-                    style_header={
-                        'backgroundColor': 'lightgrey',
-                        'fontWeight': 'bold',
-                        'border': 'thin lightgrey solid',
-                        'color': 'black'
-                    },
-                    style_data={  # Estilos para las celdas que no están en modo de edición
-                        'backgroundColor': 'white',
-                        'color': 'black'
-                    },
-                ),
-                width={'size': 6, 'offset': 3},  # Ajusta el tamaño y el offset para centrar
-                style={'textAlign': 'center'}
-            ),
-            justify="left",  # Centra la fila
-        ),
-    html.Div(style={'marginTop': 10}),
-    html.P("Let's dissect the first row as an example. It tells us that on 300 occasions, transactions exceeded $1000, took place in what we consider a 'usual' location, and happened during daylight hours. Each row is the piece of a puzzle, helping us to understand how common or unusual certain combinations of 'Amount', 'Location', and 'Time' interact.",
-           style={'textAlign': 'justify'}),
-
-    html.Div(style={'marginTop': 20}),
-
-    # Bayesian Network Graph
-    html.H3('Bayesian Network: a graphical representation'),
-    html.P([
-        "The visual below is your ",
-        html.Strong('Bayesian Network'),
-        ", a map that connects the dots across different aspects of our investigation. Each circle, or node, represents one of the factors: 'Amount', 'Location', and 'Time'."
-    ],
-    style={'textAlign': 'justify'}),
-    dbc.Row([
-        dbc.Col([
-            dcc.Graph(id='bayesian-network')
-        ], width=12, style={'margin-bottom': '5px'}),
-    ]),
-
-    # Node Connection Selector
-    html.P(["You are not just observing the map; you are shaping it. By ",
-            html.Strong("connecting the nodes"),
-            ", you hypothesize which factors might influence others."],
-            style={'textAlign': 'justify'}),
-    dcc.Dropdown(
-        id='node-connections',
-        options=[
-            {'label': 'Amount -> Location', 'value': 'AB'},
-            {'label': 'Amount -> Time', 'value': 'AC'},
-            {'label': 'Location -> Time', 'value': 'BC'},
-            {'label': 'Location -> Amount', 'value': 'BA'},
-            {'label': 'Time -> Amount', 'value': 'CA'},
-            {'label': 'Time -> Location', 'value': 'CB'}
-        ],
-        multi=True,
-        value=[]
-    ),
-], style={'maxWidth': '960px'})
-
-app.layout.children.extend([
-    html.Div(style={'marginTop': 20}),
-    html.H3('Conditional Probability Tables'),
-    html.P(["As you delve into the world of transaction analysis, the tables below provide the dynamic tools to understand complex relationships in the data. The top row displays ",
-            html.Strong("Conditional Probability Tables (CPTs)"),
-            ", each arranged based on the connections you hypothesize between 'Amount', 'Location', and 'Time'."],
-            style={'textAlign': 'justify'}),
-    dbc.Row(id='conditional-probability-tables', children=[
-        dbc.Col(id='conditional-table-amount', width=4),
-        dbc.Col(id='conditional-table-location', width=4),
-        dbc.Col(id='conditional-table-time', width=4),
-    ]),
-    html.Div(style={'marginTop': 10}),
-    html.P("Consider these CPTs as adjustable lenses of a microscope. As you change the connections in your Bayesian Network, the CPTs recalibrate, offering new probabilities that reflect these hypotheses. A connection between 'Amount' and 'Location' might suggest that the frequency of transactions in different locations varies with the transaction amount. Conversely, linking 'Time' to 'Location' might indicate that the usualness of a location depends on the time of day.",
-           style={'textAlign': 'justify'}),
-    html.Div(style={'marginTop': 20}),
-    html.H3('Joint Probability Distribution'),
-    html.P("The real magic happens in the 'Joint Probability Distribution' table below. Here, we combine the probabilities from our CPTs, turning individual insights into a comprehensive prediction model. This table will tell us the combined probability of all factors at play, considering the current structure of our Bayesian Network. It’s the culmination of our investigative story, where individual clues merge into a coherent narrative of transaction behaviors.", style={'textAlign': 'justify'}),
-    dbc.Row(
-        dbc.Col(id='joint-prob-table', width=7),
-        style={'textAlign': 'center'},
-        justify="center"
-    ),
-    html.Div(style={'marginTop': 10}),
-    html.P("Picture this: a high-value transaction over $1000 occurs in an unusual location late at night. It's an anomaly that stands out against the backdrop of normal activity. With your Bayesian Network, you check the probabilities and find such a combination to be strange, a stark contrast to the usual pattern. This discrepancy suggests a potential fraud risk, prompting further investigation. Your network doesn't convict, but it does shine a light on where to dig deeper.", style={'textAlign': 'justify'}),
-    html.Div(style={'marginTop': 20}),
-    dcc.Store(id='store-joint-probability', data=None),  # Store component to hold the joint probability table
-    html.H3('Calculate the probability of fraud'),
-    html.Div(style={'marginTop': 10}),
-    html.P("As you, the detective, select different transaction characteristics, remember: the stranger they are, the more suspicious they become. The probability of fraud is calculated as one minus the joint probability of the observed combination. In other words, how much the actual event stands out from the expected pattern", style={'textAlign': 'justify'}),
-    html.P("Adjust 'Amount', 'Location', and 'Time' to see how the fraud probability changes. The tool you're using is like a magnifying glass, bringing into focus the oddities within the data, guiding your investigation towards the anomalies that could signal a scam.", style={'textAlign': 'justify'}),
-    html.Div(style={'marginTop': 10}),
-    dbc.Row([
-    dbc.Col(
-        dcc.Dropdown(
-            id='selector-amount',
-            options=[
-                {'label': 'Less than $1000', 'value': '<$1000'},
-                {'label': 'More than $1000', 'value': '>$1000'}
-            ],
-            value='<$1000',  # Valor predeterminado
-            clearable=False,  # Evita que el usuario deje el selector vacío
-            style={'width': '100%'}
-        ),
-        width=4  # Tamaño de la columna (4 de 12)
-    ),
-    dbc.Col(
-        dcc.Dropdown(
-            id='selector-location',
-            options=[
-                {'label': 'Usual', 'value': 'Usual'},
-                {'label': 'Unusual', 'value': 'Unusual'}
-            ],
-            value='Usual',  # Valor predeterminado
-            clearable=False,
-            style={'width': '100%'}
-        ),
-        width=4  # Tamaño de la columna
-    ),
-    dbc.Col(
-        dcc.Dropdown(
-            id='selector-time',
-            options=[
-                {'label': 'Day', 'value': 'Day'},
-                {'label': 'Night', 'value': 'Night'}
-            ],
-            value='Day',  # Valor predeterminado
-            clearable=False,
-            style={'width': '100%'}
-        ),
-        width=4  # Tamaño de la columna
+# ─────────────────────────────────────────────
+# Helper components
+# ─────────────────────────────────────────────
+def stat_card(title: str, value_id: str, subtitle: str = "", color: str = "secondary"):
+    return dbc.Card(
+        dbc.CardBody([
+            html.P(title, className="text-muted mb-1",
+                   style={"fontSize": "0.75rem", "textTransform": "uppercase", "letterSpacing": "1px"}),
+            html.H3(id=value_id, className="mb-0 fw-bold"),
+            html.Small(subtitle, className="text-muted") if subtitle else html.Span(),
+        ]),
+        className="h-100",
+        style={"borderLeft": f"3px solid var(--bs-{color})"},
     )
-], className='mb-3'), 
 
-html.Div(id='fraud-probability-result', style={'textAlign': 'center'},
-         ),
-html.P("*Red (above 95%), Orange (between 80% and 95%), Yellow (between 60% and 79.9%), and Green (below 60%).", style={'textAlign': 'center', "fontSize":12}),
-html.Div(style={'marginTop': 50}),
-html.P(["This widget was created by ",html.A("MRM Analytics®",
-        href="https://www.mrmanalytics.com/", target="_blank")], 
-        style={'textAlign': 'center'}),
-])
 
-# Define the callback for updating the network graph and joint probability
+def price_card(symbol: str, price_id: str, change_id: str):
+    return dbc.Card(
+        dbc.CardBody([
+            html.Div([
+                html.Span(symbol, className="fw-bold me-2", style={"fontSize": "1.1rem"}),
+                html.Span("USDT", className="text-muted", style={"fontSize": "0.8rem"}),
+            ]),
+            html.H4(id=price_id, className="mb-0 font-monospace"),
+            html.Small(id=change_id),
+        ]),
+    )
+
+
+# ─────────────────────────────────────────────
+# Layout
+# ─────────────────────────────────────────────
+app.layout = dbc.Container(
+    fluid=True,
+    style={"minHeight": "100vh", "backgroundColor": "#1a1a2e"},
+    children=[
+        dcc.Interval(id="interval-fast", interval=2000, n_intervals=0),
+        dcc.Interval(id="interval-slow", interval=5000, n_intervals=0),
+
+        # ── Header ──
+        dbc.Row(
+            dbc.Col(
+                html.Div([
+                    html.H2("⚡ Polymarket Arbitrage Bot", className="mb-0 fw-bold"),
+                    html.Small(
+                        "Latency arbitrage on BTC/ETH short-duration contracts",
+                        className="text-muted",
+                    ),
+                ], className="d-flex flex-column py-3"),
+            ),
+            className="mb-2",
+        ),
+
+        # ── Status bar ──
+        dbc.Row([
+            dbc.Col(stat_card("Status", "stat-status", color="success"), md=2),
+            dbc.Col(stat_card("Balance", "stat-balance", "USDC", color="info"), md=2),
+            dbc.Col(stat_card("Total PnL", "stat-pnl", color="warning"), md=2),
+            dbc.Col(stat_card("Win Rate", "stat-winrate", color="success"), md=2),
+            dbc.Col(stat_card("Total Trades", "stat-trades", color="secondary"), md=2),
+            dbc.Col(stat_card("Drawdown", "stat-drawdown", color="danger"), md=2),
+        ], className="mb-3 g-2"),
+
+        # ── Live prices + controls ──
+        dbc.Row([
+            dbc.Col(price_card("BTC", "price-btc", "change-btc"), md=3),
+            dbc.Col(price_card("ETH", "price-eth", "change-eth"), md=3),
+            dbc.Col(
+                dbc.Card(
+                    dbc.CardBody([
+                        html.P("Risk Meters", className="text-muted mb-2",
+                               style={"fontSize": "0.75rem", "textTransform": "uppercase"}),
+                        html.Div([
+                            html.Small("Daily PnL", className="text-muted"),
+                            dbc.Progress(id="bar-daily", value=0, color="success",
+                                         className="mb-2", style={"height": "8px"}),
+                        ]),
+                        html.Div([
+                            html.Small("Total Drawdown", className="text-muted"),
+                            dbc.Progress(id="bar-drawdown", value=0, color="danger",
+                                         style={"height": "8px"}),
+                        ]),
+                    ]),
+                ),
+                md=3,
+            ),
+            dbc.Col(
+                dbc.Card(
+                    dbc.CardBody([
+                        html.P("Controls", className="text-muted mb-2",
+                               style={"fontSize": "0.75rem", "textTransform": "uppercase"}),
+                        dbc.Row([
+                            dbc.Col(
+                                dbc.Button("▶ Start", id="btn-start", color="success",
+                                           size="sm", className="w-100"),
+                                width=6,
+                            ),
+                            dbc.Col(
+                                dbc.Button("■ Stop", id="btn-stop", color="danger",
+                                           size="sm", className="w-100"),
+                                width=6,
+                            ),
+                        ], className="mb-2"),
+                        dbc.Switch(id="switch-paper", label="Paper Mode", value=True, className="mb-0"),
+                        html.Div(id="ctrl-feedback", className="mt-1"),
+                    ]),
+                ),
+                md=3,
+            ),
+        ], className="mb-3 g-2"),
+
+        # ── PnL chart + trades table ──
+        dbc.Row([
+            dbc.Col(
+                dbc.Card([
+                    dbc.CardHeader("Portfolio Growth", className="fw-bold"),
+                    dbc.CardBody(
+                        dcc.Graph(id="chart-pnl", config={"displayModeBar": False},
+                                  style={"height": "300px"}),
+                        className="p-1",
+                    ),
+                ]),
+                md=7,
+            ),
+            dbc.Col(
+                dbc.Card([
+                    dbc.CardHeader("Recent Trades", className="fw-bold"),
+                    dbc.CardBody(
+                        html.Div(id="table-trades",
+                                 style={"overflowY": "auto", "maxHeight": "300px"}),
+                        className="p-1",
+                    ),
+                ]),
+                md=5,
+            ),
+        ], className="mb-3 g-2"),
+
+        # ── Config panel ──
+        dbc.Row(
+            dbc.Col(
+                dbc.Card([
+                    dbc.CardHeader(
+                        dbc.Button(
+                            "⚙ Configuration",
+                            id="btn-collapse",
+                            color="link",
+                            className="text-decoration-none fw-bold p-0",
+                        ),
+                    ),
+                    dbc.Collapse(
+                        dbc.CardBody([
+                            dbc.Row([
+                                dbc.Col([
+                                    html.Label("Edge Threshold", className="text-muted small"),
+                                    dcc.Slider(
+                                        id="slider-edge",
+                                        min=0.01, max=0.10, step=0.005,
+                                        value=config.EDGE_THRESHOLD,
+                                        marks={0.01: "1%", 0.05: "5%", 0.10: "10%"},
+                                        tooltip={"placement": "bottom"},
+                                    ),
+                                ], md=4),
+                                dbc.Col([
+                                    html.Label("Max Position Size", className="text-muted small"),
+                                    dcc.Slider(
+                                        id="slider-maxpos",
+                                        min=0.02, max=0.15, step=0.01,
+                                        value=config.MAX_POSITION_PCT,
+                                        marks={0.02: "2%", 0.08: "8%", 0.15: "15%"},
+                                        tooltip={"placement": "bottom"},
+                                    ),
+                                ], md=4),
+                                dbc.Col([
+                                    html.Label("Daily Loss Limit", className="text-muted small"),
+                                    dcc.Slider(
+                                        id="slider-dailyloss",
+                                        min=0.05, max=0.50, step=0.05,
+                                        value=config.DAILY_LOSS_LIMIT,
+                                        marks={0.05: "5%", 0.20: "20%", 0.50: "50%"},
+                                        tooltip={"placement": "bottom"},
+                                    ),
+                                ], md=4),
+                            ]),
+                            dbc.Row(
+                                dbc.Col(
+                                    dbc.Button("Apply Settings", id="btn-apply", color="primary",
+                                               size="sm", className="mt-3"),
+                                ),
+                            ),
+                            html.Div(id="config-feedback", className="mt-2"),
+                        ]),
+                        id="collapse-config",
+                        is_open=False,
+                    ),
+                ]),
+            ),
+            className="mb-3",
+        ),
+
+        # ── Footer ──
+        dbc.Row(
+            dbc.Col(
+                html.P(
+                    "Paper mode uses real Binance prices with simulated trades. "
+                    "Live mode requires Polymarket API credentials via environment variables.",
+                    className="text-muted text-center small",
+                ),
+            ),
+        ),
+    ],
+)
+
+
+# ─────────────────────────────────────────────
+# Callbacks
+# ─────────────────────────────────────────────
+
 @app.callback(
     [
-        Output('bayesian-network', 'figure'),
-        Output('conditional-table-amount', 'children'),
-        Output('conditional-table-location', 'children'),
-        Output('conditional-table-time', 'children'),
-        Output('joint-prob-table', 'children'),
-        Output('store-joint-probability', 'data')
+        Output("stat-status", "children"),
+        Output("stat-status", "style"),
+        Output("stat-balance", "children"),
+        Output("stat-pnl", "children"),
+        Output("stat-pnl", "style"),
+        Output("stat-winrate", "children"),
+        Output("stat-trades", "children"),
+        Output("stat-drawdown", "children"),
+        Output("price-btc", "children"),
+        Output("change-btc", "children"),
+        Output("change-btc", "style"),
+        Output("price-eth", "children"),
+        Output("change-eth", "children"),
+        Output("change-eth", "style"),
+        Output("bar-daily", "value"),
+        Output("bar-daily", "color"),
+        Output("bar-drawdown", "value"),
     ],
-    [Input('node-connections', 'value')]
+    Input("interval-fast", "n_intervals"),
 )
-def update_graph(connections):
-    prob_A, prob_B, prob_C = 1.0,1.0,1.0
-# Node coordinates
-    node_coords = {'A': (1,1), 'B': (2, 2), 'C': (3, 1)}
-    
-    # Initialize list for edge traces
-    edge_traces = []
-    
-    # Create annotations list for the arrows
-    annotations = []
-    
-    # Define the arrowhead size
-    arrow_size = 1
+def update_stats(_):
+    s = bot_state.get()
 
-    # Create edges based on selected connections and annotations for arrows
-    for connection in connections:
-        if connection == 'AB':
-            edge_traces.append(('Node A', 'Node B'))
-        elif connection == 'AC':
-            edge_traces.append(('Node A', 'Node C'))
-        elif connection == 'BC':
-            edge_traces.append(('Node B', 'Node C'))
-        elif connection == 'BA':
-            edge_traces.append(('Node B', 'Node A'))
-        elif connection == 'CA':
-            edge_traces.append(('Node C', 'Node A'))
-        elif connection == 'CB':
-            edge_traces.append(('Node C', 'Node B'))
+    status_colors = {
+        "stopped": "#6c757d",
+        "paper": "#0dcaf0",
+        "live": "#198754",
+        "halted": "#dc3545",
+    }
+    status_labels = {
+        "stopped": "● STOPPED",
+        "paper": "● PAPER",
+        "live": "● LIVE",
+        "halted": "⚠ HALTED",
+    }
+    color = status_colors.get(s.status, "#6c757d")
+    label = status_labels.get(s.status, s.status.upper())
 
-    # Create traces for edges and arrow annotations
-    for edge in edge_traces:
-        x0, y0 = node_coords[edge[0][-1]]
-        x1, y1 = node_coords[edge[1][-1]]
-        
-        # Add line for the edge
-        annotations.append(
-            dict(
-                x=x1, y=y1,  # arrowhead position
-                ax=x0, ay=y0,  # tail position
-                xref='x', yref='y',
-                axref='x', ayref='y',
-                showarrow=True,
-                arrowhead=2,  # style of the arrowhead
-                arrowsize=arrow_size,
-                arrowwidth=2
-            )
-        )
+    pnl_color = "#198754" if s.total_pnl >= 0 else "#dc3545"
+    pnl_sign = "+" if s.total_pnl >= 0 else ""
 
-    # Create node trace
-    base_size=40
-    node_trace = go.Scatter(
-        x=[node_coords['A'][0], node_coords['B'][0], node_coords['C'][0]],
-        y=[node_coords['A'][1], node_coords['B'][1], node_coords['C'][1]],
-        text=[f'Amount', 
-              f'Location', 
-              f'Time'],
-        mode='markers+text',
-        textposition='top center',
-        marker=dict(size=[base_size+prob_A*50, base_size+prob_B*50, base_size+prob_C*50], color='lightblue'),
-        hoverinfo='text',
-        textfont=dict(
-            size=14,  # Ajusta el tamaño del texto según tus preferencias
-            color='black',  # Color del texto
-        )
-    )
-    
-    # Calculate the joint probability
-    joint_prob = prob_A * prob_B * prob_C
+    btc_price = f"${s.btc_price:,.2f}" if s.btc_price else "—"
+    btc_change = f"{s.btc_change_30s:+.3f}%" if s.btc_price else "—"
+    btc_change_color = {"color": "#198754"} if s.btc_change_30s >= 0 else {"color": "#dc3545"}
 
-    # Define layout
-    layout = go.Layout(
-        showlegend=False,
-        margin=dict(l=20, r=20, t=20, b=20),
-        xaxis=dict(showgrid=False, zeroline=False, 
-                   showticklabels=False,
-                   range = [0.45,3.5]),
-        yaxis=dict(showgrid=False, zeroline=False, 
-                   showticklabels=False, range=[0.5, 2.7]),
-        annotations=annotations  # Add the annotations to the layout,
+    eth_price = f"${s.eth_price:,.2f}" if s.eth_price else "—"
+    eth_change = f"{s.eth_change_30s:+.3f}%" if s.eth_price else "—"
+    eth_change_color = {"color": "#198754"} if s.eth_change_30s >= 0 else {"color": "#dc3545"}
+
+    daily_pct = abs(s.daily_pnl_pct) * 100
+    daily_color = "success" if s.daily_pnl >= 0 else "danger"
+    drawdown_pct = s.drawdown * 100
+
+    return (
+        label,
+        {"color": color},
+        f"${s.balance:,.2f}",
+        f"{pnl_sign}${s.total_pnl:,.2f} ({pnl_sign}{s.total_pnl_pct:.1f}%)",
+        {"color": pnl_color},
+        f"{s.win_rate:.1f}%",
+        f"{s.total_trades:,}",
+        f"{drawdown_pct:.1f}%",
+        btc_price,
+        btc_change,
+        btc_change_color,
+        eth_price,
+        eth_change,
+        eth_change_color,
+        min(daily_pct, 100),
+        daily_color,
+        min(drawdown_pct, 100),
     )
 
-    # Define figure
-    figure = go.Figure(data=[node_trace], layout=layout)
-
-    # Calculate the joint probability
-    #joint_prob = prob_A * prob_B * prob_C
-    #joint_prob_text = f'Joint Probability P(A) * P(B) * P(C) = {joint_prob:.2f}'
-    
-        # Initialize the conditional probability tables as empty DataFrames
-    df_amount = pd.DataFrame()
-    df_location = pd.DataFrame()
-    df_time = pd.DataFrame()
-
-    # Check the selected connections and calculate the corresponding crosstabs
-    # This is a placeholder logic, you need to adapt it to your actual use case
-    
-    # Get graph edges
-    maping = {"A":"Amount", "B":"Location", "C":"Time"}
-    edges = []
-    if connections != []:
-        for ele in connections:
-            edges.append((maping[ele[0]], maping[ele[1]]))
-
-    
-    # Get conditionals by node
-    conditionals = {"Amount":[], "Location":[], "Time":[]}
-    for node in conditionals:
-        for edge in edges:
-            if edge[1] == node:
-                conditionals[node].append(edge[0])
-
-    # Build CPTs
-    if conditionals["Amount"] != []:
-        df_amount = pd.crosstab(index=data_table['Amount'], 
-                                columns=[data_table[key] 
-                                         for key in conditionals["Amount"]], 
-                                values=data_table['Count'], 
-                                aggfunc='sum', normalize='index')
-        df_amount = df_amount.T.reset_index()
-        df_amount
-    else:
-        df_amount = data_table.groupby("Amount")["Count"].sum()
-        df_amount = (df_amount / df_amount.sum())
-        df_amount = df_amount.reset_index()
-        df_amount = df_amount.rename(columns={"Count":"Prob"})
-    df_amount=df_amount.round(2)
-    
-    if conditionals["Location"] != []:
-        df_location = pd.crosstab(index=data_table['Location'], 
-                                columns=[data_table[key] 
-                                for key in conditionals["Location"]], 
-                                values=data_table['Count'], 
-                                aggfunc='sum', normalize='index')
-        df_location = df_location.T.reset_index()
-    else:
-        df_location = data_table.groupby("Location")["Count"].sum()
-        df_location = (df_location / df_location.sum())
-        df_location = df_location.reset_index()
-        df_location = df_location.rename(columns={"Count":"Prob"})
-    df_location=df_location.round(2)
-
-    if conditionals["Time"] != []:
-        df_time = pd.crosstab(index=data_table['Time'], 
-                                columns=[data_table[key] 
-                                for key in conditionals["Time"]], 
-                                values=data_table['Count'], 
-                                aggfunc='sum', normalize='index')
-        df_time=df_time.T.reset_index()
-    else:
-        df_time = data_table.groupby("Time")["Count"].sum()
-        df_time = (df_time / df_time.sum())
-        df_time = df_time.reset_index()
-        df_time = df_time.rename(columns={"Count":"Prob"})
-    df_time=df_time.round(2)
-
-    joint_table = calculate_joint_probability(df_amount, df_location, df_time, conditionals)
-
-    # Create DataTable components for the conditional probability tables
-    table_amount = dash_table.DataTable(
-        data=df_amount.to_dict('records'),
-        columns=[{"name": i, "id": i} for i in df_amount.columns],
-        style_cell=style_cell,
-        style_header=style_header,
-        style_table=style_table
-    )
-
-    table_location = dash_table.DataTable(
-        data=df_location.to_dict('records'),
-        columns=[{"name": i, "id": i} for i in df_location.columns],
-        style_cell=style_cell,
-        style_header=style_header,
-        style_table=style_table,
-    )
-
-    table_time = dash_table.DataTable(
-        data=df_time.to_dict('records'),
-        columns=[{"name": i, "id": i} for i in df_time.columns],
-        style_cell=style_cell,
-        style_header=style_header,
-        style_table=style_table,
-    )
-
-    table_joint = dash_table.DataTable(
-        data=joint_table.to_dict('records'),
-        columns=[{"name": i, "id": i} for i in joint_table.columns],
-        style_cell={
-            'textAlign': 'left',
-            'padding': '10px',  # Espaciado dentro de las celdas
-            'border': 'thin lightgrey solid'  # Añadir bordes a las celdas
-        },
-        style_header={
-            'backgroundColor': 'lightgrey',
-            'fontWeight': 'bold',
-            'border': 'thin lightgrey solid',
-            'color': 'black'
-        },
-        style_data={  # Estilos para las celdas que no están en modo de edición
-            'backgroundColor': 'white',
-            'color': 'black'
-        },
-    )
-
-    joint_probability_data = joint_table.to_dict('records')
-    
-    return figure, table_amount, table_location, table_time, table_joint, joint_probability_data
-
-import copy
-import numpy as np
-
-def calculate_joint_probability(df_amount, df_location, df_time, network_structure):
-    # Calcular la probabilidad conjunta
-    df_joint = copy.deepcopy(data_table)
-    df_joint = df_joint.rename(columns={"Count":"Prob"})
-    df_joint["Prob"] = 0.0
-
-    for _,row in df_joint.iterrows():
-        prob = 1
-        for col in ["Amount", "Location", "Time"]:
-            parents = network_structure.get(col)
-            if col == "Amount":
-                df = copy.deepcopy(df_amount).reset_index()
-            elif col == "Location":
-                df = copy.deepcopy(df_location).reset_index()
-            elif col == "Time":
-                df = copy.deepcopy(df_time).reset_index()
-
-            if parents != []:
-                val = None
-                for parent in parents:
-                    if val is None:
-                         val = df[parent] == row[parent]
-                    else:
-                        val = val & (df[parent] == row[parent])
-                
-                    prob *= df.loc[val, row[col]].values[0]
-            else:
-                prob *= df.loc[df[col] == row[col], "Prob"].values[0]
-
-        df_joint.loc[(df_joint["Amount"] == row["Amount"]) &
-                    (df_joint["Location"] == row["Location"])&
-                    (df_joint["Time"] == row["Time"]), "Prob"] = prob
-        df_joint["Prob"] /= df_joint["Prob"].sum()
-    
-    return df_joint.round(3)
 
 @app.callback(
-    Output('fraud-probability-result', 'children'),
-    [Input('store-joint-probability', 'data'),
-     Input('selector-amount', 'value'),
-     Input('selector-location', 'value'),
-     Input('selector-time', 'value')]
+    [Output("chart-pnl", "figure"), Output("table-trades", "children")],
+    Input("interval-slow", "n_intervals"),
 )
-def update_fraud_probability(joint_table, selected_amount, selected_location, selected_time):
-    # Asumiendo que 'df_joint_probability' es tu DataFrame con la Joint Probability Distribution
-    # Busca la probabilidad correspondiente
-    tab = pd.DataFrame(joint_table)
+def update_charts(_):
+    s = bot_state.get()
 
-    prob = tab.loc[
-        (tab['Amount'] == selected_amount) &
-        (tab['Location'] == selected_location) &
-        (tab['Time'] == selected_time),
-        'Prob'
-    ].values[0]  # Obtiene el primer valor de la serie resultante
-
-    lower = 0.05#tab["Prob"].quantile(0.2)
-    mid = 0.2#tab["Prob"].quantile(0.5)
-    upper = 0.4#tab["Prob"].quantile(0.8)
-
-    if prob <= lower:
-        color = "red"
-    elif (prob > lower) & (prob <= mid):
-        color = "orange"
-    elif (prob > mid) & (prob <= upper):
-        color = "#DAA520"
+    # ── PnL chart ──
+    if s.pnl_history:
+        xs = [h["ts"] for h in s.pnl_history]
+        ys = [h["balance"] for h in s.pnl_history]
     else:
-        color = "green"
+        xs, ys = [], []
 
-    # Devuelve un mensaje con la probabilidad
-    list_ = [
-        "Probability that this is not a normal transaction: ",
-         html.Strong(f"{1-prob:.2%}", style={'textAlign': 'justify', 'fontSize': '24px', 'color':color})
-    ]
-
-    if color == "red":
-        list_.append(html.Strong(" (This is definitely fraud!)", 
-                style={'textAlign': 'justify', 
-                       'fontSize': '18px', 'color':color})
-        )
-    elif color == "orange":
-        list_.append(html.Strong(" (Hmm, this doesn't add up...)", 
-                style={'textAlign': 'justify', 
-                       'fontSize': '18px', 'color':color})
-        )
-    elif color == "#DAA520":
-        list_.append(html.Strong(" (Something seems a little bit odd)", 
-                style={'textAlign': 'justify', 
-                       'fontSize': '18px', 'color':color})
-        )
-    elif color == "green":
-        list_.append(html.Strong(" (Great! This is definitely legitimate)", 
-                style={'textAlign': 'justify', 
-                       'fontSize': '16px', 'color':color})
+    fig = go.Figure()
+    if xs:
+        fig.add_trace(go.Scatter(
+            x=xs,
+            y=ys,
+            mode="lines",
+            line={"color": "#0dcaf0", "width": 2},
+            fill="tozeroy",
+            fillcolor="rgba(13,202,240,0.08)",
+            hovertemplate="$%{y:,.2f}<extra></extra>",
+        ))
+        fig.add_hline(
+            y=s.initial_balance,
+            line_dash="dash",
+            line_color="rgba(255,255,255,0.2)",
+            annotation_text=f"Start ${s.initial_balance:,.0f}",
+            annotation_font_color="rgba(255,255,255,0.4)",
         )
 
-    return [html.P(list_)]
+    fig.update_layout(
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        margin={"l": 40, "r": 10, "t": 10, "b": 30},
+        xaxis={"showgrid": False, "color": "#6c757d", "tickfont": {"size": 10}},
+        yaxis={"showgrid": True, "gridcolor": "rgba(255,255,255,0.05)",
+               "color": "#6c757d", "tickprefix": "$"},
+        showlegend=False,
+    )
 
-# Run the app
-if __name__ == '__main__':
-    app.run_server(debug=True)
+    # ── Trades table ──
+    recent = list(reversed(s.trades[-20:])) if s.trades else []
+    if not recent:
+        table = html.P("No trades yet. Start the bot to begin.",
+                       className="text-muted text-center mt-4")
+    else:
+        rows = []
+        for t in recent:
+            row_color = "rgba(25,135,84,0.15)" if t.win else "rgba(220,53,69,0.15)"
+            icon = "✓" if t.win else "✗"
+            pnl_text = f"+${t.pnl:.2f}" if t.pnl >= 0 else f"-${abs(t.pnl):.2f}"
+            pnl_color = "#198754" if t.pnl >= 0 else "#dc3545"
+            ts_short = t.timestamp[11:19] if len(t.timestamp) > 19 else t.timestamp
+
+            rows.append(
+                html.Tr([
+                    html.Td(icon, style={"color": "#198754" if t.win else "#dc3545", "fontWeight": "bold"}),
+                    html.Td(f"{t.symbol} {t.direction}", className="font-monospace small"),
+                    html.Td(f"${t.size_usdc:.2f}", className="small text-muted"),
+                    html.Td(f"{t.entry_prob:.3f}", className="small text-muted"),
+                    html.Td(pnl_text, style={"color": pnl_color}, className="fw-bold small"),
+                    html.Td(ts_short, className="small text-muted"),
+                ], style={"backgroundColor": row_color})
+            )
+
+        table = dbc.Table(
+            [
+                html.Thead(html.Tr([
+                    html.Th(""), html.Th("Market"), html.Th("Size"),
+                    html.Th("Entry"), html.Th("PnL"), html.Th("Time"),
+                ], className="small text-muted")),
+                html.Tbody(rows),
+            ],
+            size="sm",
+            bordered=False,
+            dark=True,
+            hover=True,
+            responsive=True,
+            className="mb-0",
+        )
+
+    return fig, table
+
+
+@app.callback(
+    Output("ctrl-feedback", "children"),
+    [Input("btn-start", "n_clicks"), Input("btn-stop", "n_clicks")],
+    [State("switch-paper", "value")],
+    prevent_initial_call=True,
+)
+def handle_controls(start_clicks, stop_clicks, paper_mode):
+    ctx = callback_context
+    if not ctx.triggered:
+        return ""
+    btn_id = ctx.triggered[0]["prop_id"].split(".")[0]
+
+    if btn_id == "btn-start":
+        if is_running():
+            return dbc.Alert("Bot is already running.", color="warning",
+                             className="py-1 mb-0 small")
+        try:
+            start_bot(paper_mode=paper_mode)
+            mode_label = "paper" if paper_mode else "live"
+            return dbc.Alert(f"Bot started in {mode_label} mode.", color="success",
+                             className="py-1 mb-0 small")
+        except Exception as e:
+            return dbc.Alert(f"Error: {e}", color="danger", className="py-1 mb-0 small")
+
+    elif btn_id == "btn-stop":
+        stop_bot()
+        return dbc.Alert("Bot stopped.", color="secondary", className="py-1 mb-0 small")
+
+    return ""
+
+
+@app.callback(
+    Output("collapse-config", "is_open"),
+    Input("btn-collapse", "n_clicks"),
+    State("collapse-config", "is_open"),
+    prevent_initial_call=True,
+)
+def toggle_config(n, is_open):
+    return not is_open
+
+
+@app.callback(
+    Output("config-feedback", "children"),
+    Input("btn-apply", "n_clicks"),
+    [
+        State("slider-edge", "value"),
+        State("slider-maxpos", "value"),
+        State("slider-dailyloss", "value"),
+    ],
+    prevent_initial_call=True,
+)
+def apply_config(n, edge, maxpos, dailyloss):
+    config.EDGE_THRESHOLD = edge
+    config.MAX_POSITION_PCT = maxpos
+    config.DAILY_LOSS_LIMIT = dailyloss
+    return dbc.Alert(
+        f"Applied: edge={edge*100:.1f}% | max pos={maxpos*100:.0f}% | daily limit={dailyloss*100:.0f}%",
+        color="success",
+        className="py-1 mb-0 small",
+    )
+
+
+# ─────────────────────────────────────────────
+# Entry point
+# ─────────────────────────────────────────────
+if __name__ == "__main__":
+    app.run(debug=False, host="0.0.0.0", port=8050)
