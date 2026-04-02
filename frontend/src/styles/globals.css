@@ -1,0 +1,78 @@
+@import "tailwindcss";
+
+/* ═══ NEXUS Design Tokens ═══════════════════════════════════════════════ */
+
+@theme {
+  /* Semantic colors */
+  --color-up: #26a69a;
+  --color-down: #ef5350;
+  --color-warn: #ffa726;
+  --color-accent: #5c7cfa;
+
+  /* Dark backgrounds */
+  --color-surface-0: #0c0e12;
+  --color-surface-1: #12151a;
+  --color-surface-2: #181c23;
+  --color-surface-3: #1e232c;
+
+  /* Dark text */
+  --color-text-primary: #d1d5db;
+  --color-text-secondary: #7c838f;
+  --color-text-dim: #464c58;
+
+  /* Border */
+  --color-border: #1e232c;
+  --color-border-hover: #2a3040;
+
+  /* Fonts */
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'JetBrains Mono', 'SF Mono', 'Cascadia Code', monospace;
+
+  /* Radius */
+  --radius-sm: 2px;
+  --radius-md: 4px;
+}
+
+/* ═══ Base ══════════════════════════════════════════════════════════════ */
+
+body {
+  background: var(--color-surface-0);
+  color: var(--color-text-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  letter-spacing: 0.01em;
+}
+
+/* Light mode overrides */
+.light body,
+body.light {
+  --color-surface-0: #f8f9fa;
+  --color-surface-1: #ffffff;
+  --color-surface-2: #f0f1f3;
+  --color-surface-3: #e8eaed;
+  --color-text-primary: #1a1a2e;
+  --color-text-secondary: #5a6270;
+  --color-text-dim: #9ca3af;
+  --color-border: #e5e7eb;
+  --color-border-hover: #d1d5db;
+}
+
+/* ═══ Scrollbar ════════════════════════════════════════════════════════ */
+
+::-webkit-scrollbar { width: 3px; height: 3px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--color-text-dim); border-radius: 1px; }
+
+/* ═══ Animations ═══════════════════════════════════════════════════════ */
+
+@keyframes pulse-slow {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
+}
+
+/* react-grid-layout overrides */
+.react-grid-item.react-grid-placeholder {
+  background: var(--color-accent) !important;
+  opacity: 0.1 !important;
+  border-radius: var(--radius-md);
+}

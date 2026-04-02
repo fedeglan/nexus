@@ -1,6 +1,13 @@
-dash==2.14.2
-dash_bootstrap_components==1.5.0
-plotly==5.14.1
-gunicorn
-pandas
-dash-tools
+# Runtime
+fastapi>=0.109
+uvicorn>=0.27
+websockets>=12.0
+requests>=2.31
+python-dotenv>=1.0
+py-clob-client>=0.15.0
+web3>=6.0
+eth-account>=0.11
+
+# Dev / Test
+pytest>=8.0
+pytest-asyncio>=0.23
