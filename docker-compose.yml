@@ -1,0 +1,14 @@
+services:
+  nexus:
+    build:
+      context: .
+    ports:
+      - "3000:8000"
+    env_file:
+      - .env
+    volumes:
+      - nexus-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  nexus-data:

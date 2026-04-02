@@ -1,20 +1,23 @@
 """
 Unit tests for the paper trading simulator.
-"""
-import sys
-import os
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../src"))
 
+Tests exercise the current PaperTrader API:
+  - enter_trade() adds to pending with slippage
+  - resolve_pending(record_trade_fn) exits after hold period using CLOB exit prices
+  - PnL = size_usdc * (exit_mid / entry_prob - 1)
+"""
 import time
+from unittest.mock import patch
+
 import pytest
-from bot.paper_trader import PaperTrader, PendingTrade
+from bot.paper_trader import PaperTrader, PendingTrade, _MIN_HOLD_S, _MAX_HOLD_S
 
 
 class TestPaperTrader:
     def setup_method(self):
         self.trader = PaperTrader(slippage_pct=0.005)
 
-    def _make_trade(self, direction="UP", entry_price=50000.0, resolve_seconds=0.01):
+    def _make_trade(self, direction="UP", current_price=50000.0):
         return self.trader.enter_trade(
             trade_id=1,
             symbol="BTC",
@@ -22,8 +25,7 @@ class TestPaperTrader:
             size_usdc=10.0,
             market_mid=0.50,
             win_prob=0.75,
-            current_price=entry_price,
-            contract_minutes=15,
+            current_price=current_price,
         )
 
     def test_enter_trade_adds_to_pending(self):
@@ -49,114 +51,60 @@ class TestPaperTrader:
         fresh = PaperTrader()
         assert fresh.open_count == 0
 
-    def test_winning_trade_increases_balance(self):
+    def test_trade_not_resolved_before_min_hold(self):
+        """Trades should stay open until _MIN_HOLD_S elapses."""
         recorded = []
-        trade = self.trader.enter_trade(
-            trade_id=1,
-            symbol="BTC",
-            direction="UP",
-            size_usdc=10.0,
-            market_mid=0.50,
-            win_prob=0.75,
-            current_price=50000.0,
-            contract_minutes=15,
-        )
-        # Force immediate resolution by setting resolve_at in the past
-        trade.resolve_at = time.time() - 1
-        # Price went UP — should be a win
-        current_prices = {"BTC": 50500.0, "ETH": 3000.0}
-        self.trader.resolve_pending(current_prices, recorded.append)
+        self._make_trade()
+        # Don't manipulate time — trade was just created, hold period not met
+        with patch("bot.pricing.get_exit_mid", return_value=0.55):
+            self.trader.resolve_pending(recorded.append)
+        assert len(recorded) == 0
+        assert self.trader.open_count == 1
+
+    def test_trade_resolved_after_min_hold(self):
+        """Trades should resolve once min hold time passes."""
+        recorded = []
+        trade = self._make_trade()
+        # Simulate min hold time elapsed
+        trade.entered_at = time.time() - _MIN_HOLD_S - 1
+
+        with patch("bot.pricing.get_exit_mid", return_value=0.55):
+            self.trader.resolve_pending(recorded.append)
+        assert len(recorded) == 1
+        assert self.trader.open_count == 0
+
+    def test_winning_trade_positive_pnl(self):
+        """Exit mid > entry prob → positive PnL."""
+        recorded = []
+        trade = self._make_trade(direction="UP")
+        trade.entered_at = time.time() - _MIN_HOLD_S - 1
+
+        # Exit price higher than entry → win
+        exit_mid = trade.entry_prob + 0.05
+        with patch("bot.pricing.get_exit_mid", return_value=exit_mid):
+            self.trader.resolve_pending(recorded.append)
+
         assert len(recorded) == 1
         assert recorded[0].win is True
         assert recorded[0].pnl > 0
 
-    def test_losing_trade_reduces_balance(self):
+    def test_losing_trade_negative_pnl(self):
+        """Exit mid < entry prob → negative PnL."""
         recorded = []
-        trade = self.trader.enter_trade(
-            trade_id=2,
-            symbol="BTC",
-            direction="UP",
-            size_usdc=10.0,
-            market_mid=0.50,
-            win_prob=0.75,
-            current_price=50000.0,
-            contract_minutes=15,
-        )
-        trade.resolve_at = time.time() - 1
-        # Price went DOWN — UP trade loses
-        current_prices = {"BTC": 49500.0, "ETH": 3000.0}
-        self.trader.resolve_pending(current_prices, recorded.append)
+        trade = self._make_trade(direction="UP")
+        trade.entered_at = time.time() - _MIN_HOLD_S - 1
+
+        # Exit price lower than entry → loss
+        exit_mid = trade.entry_prob - 0.05
+        with patch("bot.pricing.get_exit_mid", return_value=exit_mid):
+            self.trader.resolve_pending(recorded.append)
+
         assert len(recorded) == 1
         assert recorded[0].win is False
         assert recorded[0].pnl < 0
-        assert abs(recorded[0].pnl) == pytest.approx(10.0, abs=0.01)
-
-    def test_pending_trades_not_resolved_before_time(self):
-        recorded = []
-        self.trader.enter_trade(
-            trade_id=3,
-            symbol="BTC",
-            direction="UP",
-            size_usdc=10.0,
-            market_mid=0.50,
-            win_prob=0.75,
-            current_price=50000.0,
-            contract_minutes=15,  # 15 minutes in the future
-        )
-        current_prices = {"BTC": 51000.0}
-        self.trader.resolve_pending(current_prices, recorded.append)
-        assert len(recorded) == 0
-        assert self.trader.open_count == 1
-
-    def test_win_rate_tracking_via_state(self, tmp_path):
-        """Verify that multiple wins are recorded correctly."""
-        import bot.state as state_module
-        original = state_module.DATA_FILE
-        state_module.DATA_FILE = str(tmp_path / "trades.json")
-        from bot.state import StateManager
-        mgr = StateManager()
-
-        for i in range(5):
-            trade = self.trader.enter_trade(
-                trade_id=i + 1,
-                symbol="BTC",
-                direction="UP",
-                size_usdc=5.0,
-                market_mid=0.50,
-                win_prob=1.0,
-                current_price=50000.0,
-                contract_minutes=15,
-            )
-            trade.resolve_at = time.time() - 1
-            # Force big price increase → guaranteed UP win
-            self.trader.resolve_pending({"BTC": 55000.0}, mgr.record_trade)
-
-        s = mgr.get()
-        state_module.DATA_FILE = original
-        assert s.wins == 5
-        assert s.total_trades == 5
-        assert s.win_rate == 100.0
-
-    def test_down_trade_wins_when_price_drops(self):
-        recorded = []
-        trade = self.trader.enter_trade(
-            trade_id=10,
-            symbol="ETH",
-            direction="DOWN",
-            size_usdc=10.0,
-            market_mid=0.50,
-            win_prob=0.75,
-            current_price=3000.0,
-            contract_minutes=15,
-        )
-        trade.resolve_at = time.time() - 1
-        # Price dropped → DOWN trade wins
-        current_prices = {"BTC": 50000.0, "ETH": 2940.0}
-        self.trader.resolve_pending(current_prices, recorded.append)
-        assert recorded[0].win is True
 
     def test_pnl_magnitude_correct(self):
-        """PnL on a win = size * (1/entry_prob - 1)."""
+        """PnL = size_usdc * (slipped_exit / entry_prob - 1), with exit slippage."""
         recorded = []
         trade = self.trader.enter_trade(
             trade_id=99,
@@ -166,10 +114,62 @@ class TestPaperTrader:
             market_mid=0.50,
             win_prob=1.0,
             current_price=50000.0,
-            contract_minutes=15,
         )
-        trade.resolve_at = time.time() - 1
-        self.trader.resolve_pending({"BTC": 55000.0}, recorded.append)
+        trade.entered_at = time.time() - _MIN_HOLD_S - 1
+        exit_mid = 0.55
+
+        with patch("bot.pricing.get_exit_mid", return_value=exit_mid):
+            self.trader.resolve_pending(recorded.append)
+
+        # Exit slippage (0 to 0.5%) reduces the exit price from exit_mid.
+        # PnL must be <= the zero-slippage maximum and >= the max-slippage minimum.
+        max_pnl = 100.0 * (exit_mid / trade.entry_prob - 1.0)
+        min_exit = exit_mid - self.trader._slippage
+        min_pnl = 100.0 * (min_exit / trade.entry_prob - 1.0)
+        assert min_pnl <= recorded[0].pnl <= max_pnl + 0.01
+
+    def test_max_hold_forces_exit(self):
+        """Trades should force-exit at _MAX_HOLD_S even without CLOB data."""
+        recorded = []
+        trade = self._make_trade()
+        trade.entered_at = time.time() - _MAX_HOLD_S - 1
+
+        # No CLOB data → exits flat at entry_prob
+        with patch("bot.pricing.get_exit_mid", return_value=None):
+            self.trader.resolve_pending(recorded.append)
+
+        assert len(recorded) == 1
+        assert self.trader.open_count == 0
+
+    def test_holds_when_no_exit_data_before_max(self):
+        """If CLOB returns None before max hold, keep holding."""
+        recorded = []
+        trade = self._make_trade()
+        trade.entered_at = time.time() - _MIN_HOLD_S - 1
+
+        with patch("bot.pricing.get_exit_mid", return_value=None):
+            self.trader.resolve_pending(recorded.append)
+
+        assert len(recorded) == 0
+        assert self.trader.open_count == 1
+
+    def test_down_trade_uses_correct_direction(self):
+        """DOWN trades work the same — PnL depends on exit/entry ratio."""
+        recorded = []
+        trade = self.trader.enter_trade(
+            trade_id=10,
+            symbol="ETH",
+            direction="DOWN",
+            size_usdc=10.0,
+            market_mid=0.50,
+            win_prob=0.75,
+            current_price=3000.0,
+        )
+        trade.entered_at = time.time() - _MIN_HOLD_S - 1
+
+        # Exit mid higher than entry → win (bought DOWN at 0.50+slip, now 0.58)
+        with patch("bot.pricing.get_exit_mid", return_value=0.58):
+            self.trader.resolve_pending(recorded.append)
+
         assert recorded[0].win is True
-        expected_pnl = 100.0 * (1.0 / trade.entry_prob - 1.0)
-        assert abs(recorded[0].pnl - expected_pnl) < 0.01
+        assert recorded[0].direction == "DOWN"

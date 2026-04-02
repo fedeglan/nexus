@@ -10,9 +10,13 @@ Core idea:
 import math
 from typing import Tuple, Optional
 
+import config
 
-def _logistic(x: float, k: float = 4.0) -> float:
+
+def _logistic(x: float, k: float | None = None) -> float:
     """Sigmoid: maps a value in (-inf, +inf) to (0, 1), clipped for numerical stability."""
+    if k is None:
+        k = config.SIGMOID_K
     raw = 1.0 / (1.0 + math.exp(-k * x))
     return max(1e-9, min(1.0 - 1e-9, raw))
 
@@ -32,8 +36,8 @@ def implied_probability(price_change_pct: float, direction: str) -> float:
     Returns:
         Probability in [0, 1]
     """
-    # Normalize: 2% move → 1.0 unit; small moves (<0.1%) stay near 50%
-    norm = price_change_pct / 2.0
+    # Normalize: SIGMOID_SCALE% move → 1.0 unit; small moves (<0.1%) stay near 50%
+    norm = price_change_pct / config.SIGMOID_SCALE
     p_up = _logistic(norm)
     if direction == "UP":
         return p_up

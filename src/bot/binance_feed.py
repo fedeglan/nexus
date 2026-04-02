@@ -7,14 +7,15 @@ import json
 import logging
 import time
 from collections import deque
-from typing import Callable, Optional
+from typing import Callable, Dict, Optional, Tuple
 
 import websockets
 
 logger = logging.getLogger(__name__)
 
-BINANCE_WS_URL = "wss://stream.binance.com:9443/stream"
-WINDOW_SECONDS = 30
+BINANCE_WS_URL: str = "wss://stream.binance.com:9443/stream"
+WINDOW_SECONDS: int = 30
+_MAX_RECONNECT_BACKOFF_S: int = 60
 
 
 class PriceWindow:
@@ -22,7 +23,7 @@ class PriceWindow:
 
     def __init__(self, window_seconds: int = WINDOW_SECONDS):
         self._window = window_seconds
-        self._prices: deque = deque()  # (timestamp, price)
+        self._prices: deque[Tuple[float, float]] = deque()  # (timestamp, price)
 
     def add(self, price: float):
         now = time.time()
@@ -65,7 +66,7 @@ class BinanceFeed:
 
     def __init__(self, on_price_update: Callable[[str, float, float], None]):
         self._cb = on_price_update
-        self._windows = {
+        self._windows: Dict[str, PriceWindow] = {
             "BTC": PriceWindow(WINDOW_SECONDS),
             "ETH": PriceWindow(WINDOW_SECONDS),
         }
@@ -97,7 +98,7 @@ class BinanceFeed:
                 logger.error("Binance WS error: %s, reconnecting in %ds", e, backoff)
             if not self._stop.is_set():
                 await asyncio.sleep(backoff)
-                backoff = min(backoff * 2, 60)
+                backoff = min(backoff * 2, _MAX_RECONNECT_BACKOFF_S)
 
     def stop(self):
         self._stop.set()
@@ -115,5 +116,5 @@ class BinanceFeed:
             window = self._windows[symbol]
             window.add(price)
             self._cb(symbol, price, window.change_pct)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("Binance _handle error (raw=%r): %s", raw[:120] if raw else "", e)

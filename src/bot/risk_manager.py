@@ -2,8 +2,7 @@
 Risk management: Kelly Criterion sizing, position limits, and kill switches.
 """
 from typing import Optional
-import sys, os
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
 import config
 
 

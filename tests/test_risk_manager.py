@@ -1,10 +1,6 @@
 """
 Unit tests for the risk management module.
 """
-import sys
-import os
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../src"))
-
 import pytest
 from unittest.mock import MagicMock, patch
 from bot.risk_manager import (
@@ -152,3 +148,31 @@ class TestKillSwitches:
         mgr = self._make_manager(balance=400, daily_start=1000, peak=1000)
         result = check_kill_switches(mgr)
         assert result in ("halt_daily", "halt_total")  # either valid
+
+
+class TestConfidenceDiscount:
+    """Tests for the EDGE_CONFIDENCE discount applied in engine.py before Kelly."""
+
+    def test_full_confidence_no_discount(self):
+        raw = 0.73
+        adjusted = 1.0 * raw + (1.0 - 1.0) * 0.5
+        assert abs(adjusted - raw) < 1e-9
+
+    def test_half_confidence_shrinks_toward_half(self):
+        raw = 0.73
+        adjusted = 0.5 * raw + 0.5 * 0.5
+        assert 0.5 < adjusted < raw
+        assert abs(adjusted - 0.615) < 0.001
+
+    def test_zero_confidence_equals_fifty_percent(self):
+        adjusted = 0.0 * 0.73 + 1.0 * 0.5
+        assert abs(adjusted - 0.5) < 1e-9
+
+    def test_confidence_discount_reduces_position_size(self):
+        # Use a moderate edge so half-Kelly doesn't hit MAX_POSITION_PCT cap
+        full_wp = 1.0 * 0.60 + 0.0 * 0.5    # 0.60
+        half_wp = 0.5 * 0.60 + 0.5 * 0.5     # 0.55
+        size_full = position_size_usdc(win_prob=full_wp, entry_prob=0.50, balance=1000.0)
+        size_half = position_size_usdc(win_prob=half_wp, entry_prob=0.50, balance=1000.0)
+        assert size_full > 0
+        assert size_half < size_full

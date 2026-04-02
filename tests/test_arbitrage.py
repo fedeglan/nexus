@@ -1,11 +1,8 @@
 """
 Unit tests for the arbitrage edge detection module.
 """
-import sys
-import os
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../src"))
-
 import pytest
+import config
 from bot.arbitrage import (
     calculate_edge,
     implied_probability,
@@ -127,3 +124,46 @@ class TestFindBestOpportunity:
         assert result is not None
         direction, _ = result
         assert direction == "DOWN"
+
+
+class TestConfigurableSigmoid:
+    def test_default_k_matches_original(self):
+        """With SIGMOID_K=4.0, SIGMOID_SCALE=2.0: results match hardcoded behavior."""
+        p = implied_probability(0.5, "UP")
+        # sigmoid(0.25, k=4) = 1/(1+exp(-1)) ≈ 0.7311
+        assert abs(p - 0.7311) < 0.01
+
+    def test_higher_k_steeper_sigmoid(self):
+        original_k = config.SIGMOID_K
+        try:
+            config.SIGMOID_K = 8.0
+            p_steep = implied_probability(0.5, "UP")
+            config.SIGMOID_K = 4.0
+            p_normal = implied_probability(0.5, "UP")
+            assert p_steep > p_normal
+        finally:
+            config.SIGMOID_K = original_k
+
+    def test_larger_scale_flatter_response(self):
+        original_scale = config.SIGMOID_SCALE
+        try:
+            config.SIGMOID_SCALE = 4.0
+            p_flat = implied_probability(0.5, "UP")
+            config.SIGMOID_SCALE = 2.0
+            p_normal = implied_probability(0.5, "UP")
+            assert p_flat < p_normal
+        finally:
+            config.SIGMOID_SCALE = original_scale
+
+    def test_complementary_with_custom_params(self):
+        original_k, original_s = config.SIGMOID_K, config.SIGMOID_SCALE
+        try:
+            config.SIGMOID_K = 6.0
+            config.SIGMOID_SCALE = 3.0
+            for change in [-1.0, -0.5, 0.0, 0.5, 1.0]:
+                p_up = implied_probability(change, "UP")
+                p_down = implied_probability(change, "DOWN")
+                assert abs(p_up + p_down - 1.0) < 1e-9
+        finally:
+            config.SIGMOID_K = original_k
+            config.SIGMOID_SCALE = original_s
